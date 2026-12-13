@@ -13,8 +13,9 @@ body::before{content:'';position:fixed;inset:0;pointer-events:none;opacity:.13;b
 .intro h1{font:600 clamp(28px,5vw,54px)/1.05 system-ui,sans-serif;letter-spacing:-.05em;margin:0;color:var(--ink)}
 .app-grid{flex:1;min-height:0;width:min(100%,1040px);margin:0 auto;padding:10px 2px 22px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,142px),142px));grid-auto-rows:minmax(0,1fr);align-content:center;justify-content:center;gap:clamp(4px,1vw,14px);overflow:hidden}
 .app-card{min-width:0;min-height:0;text-decoration:none;color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:clamp(5px,1vh,12px) 6px;border:1px solid transparent;border-radius:14px;background:transparent;cursor:pointer;font:inherit;transition:background .16s,border-color .16s}
-.app-card:hover{background:rgba(239,246,236,.08);border-color:var(--line)}
-.icon-box{width:clamp(44px,9vh,72px);height:clamp(44px,9vh,72px);flex:none;border-radius:clamp(12px,2.3vh,19px);background:linear-gradient(145deg,#293433,#202a29);border:1px solid rgba(255,255,255,.12);display:grid;place-items:center;box-shadow:0 10px 24px rgba(0,0,0,.18);overflow:hidden}
+.app-card:hover{background:transparent;border-color:transparent}
+.icon-box{width:clamp(44px,9vh,72px);height:clamp(44px,9vh,72px);flex:none;border-radius:clamp(12px,2.3vh,19px);background:linear-gradient(145deg,#293433,#202a29);border:1px solid rgba(255,255,255,.12);display:grid;place-items:center;box-shadow:0 10px 24px rgba(0,0,0,.18);overflow:hidden;transition:transform .18s ease}
+.app-card:hover .icon-box{transform:scale(1.08)}
 .app-icon{max-width:100%;max-height:100%;object-fit:contain}
 .fallback-icon{font:500 27px system-ui,sans-serif;color:var(--accent)}
 .app-name{font:600 clamp(11px,1.3vw,13px) system-ui,sans-serif;margin-top:10px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}

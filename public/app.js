@@ -25,7 +25,7 @@ function esc(value = '') {
 function tile(app, isAdmin = false) {
   const element = document.createElement('a');
   element.className = 'app-card' + (isAdmin ? ' is-admin' : '');
-  element.href = `/go/${encodeURIComponent(app.id)}${isAdmin ? '?admin=1' : ''}`;
+  element.href = `/go/${encodeURIComponent(app.id)}${isAdmin ? '?admin=true' : ''}`;
   element.target = '_blank';
   element.rel = 'noopener noreferrer';
   element.dataset.id = app.id;
@@ -87,7 +87,7 @@ function render() {
 }
 
 async function load() {
-  state = await api(`state${adminPanel ? '?admin=1' : ''}`);
+  state = await api(`state${adminPanel ? '?admin=true' : ''}`);
   if (adminPanel && !state.admin) {
     openLogin(state.setup);
     return;

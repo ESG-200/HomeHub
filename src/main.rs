@@ -3,6 +3,7 @@ use argon2::{
     Argon2,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use image::ImageEncoder;
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -15,6 +16,7 @@ use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    io::Cursor,
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -26,6 +28,7 @@ use uuid::Uuid;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_ICON: usize = 5 * 1024 * 1024;
+const MAX_ICON_EDGE: u32 = 256;
 const DEFAULT_TITLE: &str = "HomeHub";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -52,6 +55,44 @@ impl Default for Config {
     }
 }
 
+fn optimized_icon(icon: &str) -> Option<String> {
+    let (metadata, encoded) = icon.split_once(',')?;
+    let mime_type = metadata
+        .strip_prefix("data:")?
+        .strip_suffix(";base64")?;
+    if !mime_type.starts_with("image/") || mime_type == "image/svg+xml" {
+        return None;
+    }
+    let bytes = STANDARD.decode(encoded).ok()?;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let source_format = reader.format();
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    if source_format == Some(image::ImageFormat::WebP)
+        && decoded.width() <= MAX_ICON_EDGE
+        && decoded.height() <= MAX_ICON_EDGE
+    {
+        return None;
+    }
+    let resized = decoded.thumbnail(MAX_ICON_EDGE, MAX_ICON_EDGE).into_rgba8();
+    let mut webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+        .write_image(
+            resized.as_raw(),
+            resized.width(),
+            resized.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .ok()?;
+    Some(format!("data:image/webp;base64,{}", STANDARD.encode(webp)))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct App {
     id: String,
@@ -59,6 +100,8 @@ struct App {
     address: String,
     url: Option<String>,
     icon: Option<String>,
+    #[serde(default)]
+    icon_revision: String,
     public: bool,
     order: usize,
 }
@@ -96,6 +139,12 @@ struct StateQuery {
 #[derive(Deserialize)]
 struct NavigateQuery {
     admin: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct IconQuery {
+    admin: Option<bool>,
+    rev: Option<String>,
 }
 
 #[derive(Clone)]
@@ -143,7 +192,7 @@ async fn public_config(
                 "name": app.name,
                 "address": app.address,
                 "url": app.url,
-                "icon_url": app.icon.as_ref().map(|_| format!("/api/apps/{}/icon{}", app.id, if admin { "?admin=1" } else { "" })),
+                "icon_url": app.icon.as_ref().map(|_| format!("/api/apps/{}/icon?rev={}{}", app.id, app.icon_revision, if admin { "&admin=true" } else { "" })),
                 "public": app.public,
                 "order": app.order
             })
@@ -168,7 +217,7 @@ async fn app_icon(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Query(query): Query<NavigateQuery>,
+    Query(query): Query<IconQuery>,
 ) -> Response {
     let allow_private = query.admin.unwrap_or(false) && is_admin(&headers, &s).await;
     let config = s.config.read().await;
@@ -176,6 +225,9 @@ async fn app_icon(
         return StatusCode::NOT_FOUND.into_response();
     };
     if !app.public && !allow_private {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if query.rev.as_deref() != Some(app.icon_revision.as_str()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(icon) = app.icon.as_deref() else {
@@ -201,7 +253,10 @@ async fn app_icon(
     response.headers_mut().insert(header::CONTENT_TYPE, content_type);
     response
         .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        .insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
+        );
     response
 }
 
@@ -355,7 +410,15 @@ async fn add_app(
         name: body.name.trim().to_string(),
         address: body.address.trim().to_string(),
         url: body.url.filter(|url| !url.trim().is_empty()),
-        icon: body.icon,
+        icon: body
+            .icon
+            .as_deref()
+            .map(|icon| optimized_icon(icon).unwrap_or_else(|| icon.to_string())),
+        icon_revision: if body.icon.is_some() {
+            Uuid::new_v4().to_string()
+        } else {
+            String::new()
+        },
         public: body.public,
         order: body.order,
     });
@@ -400,7 +463,11 @@ async fn edit_app(
         app.address = body.address.trim().to_string();
         app.url = body.url.filter(|url| !url.trim().is_empty());
         if body.icon.is_some() {
-            app.icon = body.icon;
+            app.icon = body
+                .icon
+                .as_deref()
+                .map(|icon| optimized_icon(icon).unwrap_or_else(|| icon.to_string()));
+            app.icon_revision = Uuid::new_v4().to_string();
         }
         app.public = body.public;
         app.order = body.order;
@@ -548,6 +615,10 @@ async fn navigate(
     Redirect::temporary(&destination).into_response()
 }
 
+async fn index() -> Html<String> {
+    Html(include_str!("../public/index.html").replace("__VERSION__", VERSION))
+}
+
 #[tokio::main]
 async fn main() {
     let file = PathBuf::from(
@@ -556,25 +627,41 @@ async fn main() {
     if let Some(parent) = file.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
     }
-    let config = tokio::fs::read(&file)
+    let mut config: Config = tokio::fs::read(&file)
         .await
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
         .unwrap_or_default();
+    let mut migrated_icons = false;
+    for app in &mut config.apps {
+        if let Some(icon) = app.icon.clone() {
+            if let Some(optimized) = optimized_icon(&icon) {
+                if optimized != icon {
+                    app.icon = Some(optimized);
+                    app.icon_revision = Uuid::new_v4().to_string();
+                    migrated_icons = true;
+                }
+            }
+            if app.icon_revision.is_empty() {
+                app.icon_revision = Uuid::new_v4().to_string();
+                migrated_icons = true;
+            }
+        }
+    }
+    if migrated_icons {
+        if let Ok(data) = serde_json::to_vec_pretty(&config) {
+            let _ = tokio::fs::write(&file, data).await;
+        }
+    }
     let state = AppState {
         config: Arc::new(RwLock::new(config)),
         file: Arc::new(file),
         sessions: Arc::new(RwLock::new(HashMap::new())),
     };
     let app = Router::new()
-        .route(
-            "/admin",
-            get(|| async { Html(include_str!("../public/index.html")) }),
-        )
-        .route(
-            "/admin/",
-            get(|| async { Html(include_str!("../public/index.html")) }),
-        )
+        .route("/", get(index))
+        .route("/admin", get(index))
+        .route("/admin/", get(index))
         .route("/api/state", get(public_config))
         .route("/api/background", get(background_image))
         .route("/api/login", post(login))
