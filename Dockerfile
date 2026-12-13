@@ -2,6 +2,7 @@ FROM rust:1-bookworm AS build
 WORKDIR /build
 COPY Cargo.toml ./
 COPY src ./src
+COPY public ./public
 RUN cargo build --release
 
 FROM debian:bookworm-slim
