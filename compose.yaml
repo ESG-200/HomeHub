@@ -1,10 +1,22 @@
 services:
   homehub:
-    image: ghcr.io/YOUR_GITHUB_USERNAME/homehub:0.1.0
-    build: .
+    image: ghcr.io/esg-200/homehub:0.1.0
     container_name: homehub
     restart: unless-stopped
+    init: true
+    user: "1000:10"
     ports:
-      - "8080:8080"
+      - "8080:8080/tcp"
+    environment:
+      TZ: Europe/Berlin
+      HOMEHUB_DATA: /data/homehub.json
     volumes:
-      - ./data:/data
+      - type: bind
+        source: /volume1/docker/homehub/data
+        target: /data
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
