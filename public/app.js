@@ -1,14 +1,315 @@
-const $=s=>document.querySelector(s);let state=null,menu=null,editing=null,iconData=null,bgData=null,dragged=null;const grid=$('#grid'),overlay=$('#overlay');
-async function api(path,opts={}){const r=await fetch('/api/'+path,{...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});if(!r.ok){let msg=await r.text();throw Error(msg||`Fehler (${r.status})`)}return r.status===204?null:r.json()}
-function esc(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function tile(app,admin=false){let el=document.createElement('a');el.className='app-card'+(admin?' is-admin':'');el.href=app.url||app.address||'#';el.target='_blank';el.rel='noopener noreferrer';el.dataset.id=app.id;el.style.animationDelay=`${Math.min(app.order||0,12)*45}ms`;el.innerHTML=`<span class="icon-box">${app.icon?`<img class="app-icon" src="${app.icon}" alt="">`:`<span class="fallback-icon">${esc(app.name.slice(0,1).toUpperCase())}</span>`}</span><span class="app-name">${esc(app.name)}</span><span class="app-status">${app.url?'WEB-APP':'LOKALES NETZ'}</span>`;if(admin){el.draggable=true;el.addEventListener('contextmenu',e=>{e.preventDefault();e.stopPropagation();showContext(e.clientX,e.clientY,app)});el.addEventListener('dragstart',()=>{dragged=app.id;el.classList.add('dragging')});el.addEventListener('dragend',()=>el.classList.remove('dragging'));el.addEventListener('dragover',e=>e.preventDefault());el.addEventListener('drop',async e=>{e.preventDefault();const ids=[...grid.querySelectorAll('.app-card[data-id]')].map(x=>x.dataset.id);const from=ids.indexOf(dragged),to=ids.indexOf(app.id);if(from<0||to<0)return;ids.splice(to,0,ids.splice(from,1)[0]);await api('apps/reorder',{method:'PUT',body:JSON.stringify(ids)});await load()})}return el}
-function render(){document.body.classList.toggle('admin-mode',state.admin);$('#version').textContent='v'+state.version;$('#clock').textContent=new Intl.DateTimeFormat('de-DE',{weekday:'short',day:'2-digit',month:'short'}).format(new Date()).toUpperCase();$('#admin-link').textContent=state.admin?'Abmelden ↗':'Verwalten ↗';$('#admin-link').href=state.admin?'/':'/admin';$('#admin-link').onclick=state.admin?async e=>{e.preventDefault();await api('logout',{method:'POST'});location.href='/'}:null;if(state.background)document.body.style.background=`linear-gradient(#111819aa,#111819aa),url("${state.background}") center/cover fixed`;grid.replaceChildren();let apps=state.apps.slice().sort((a,b)=>a.order-b.order);if(!apps.length&&!state.admin){grid.innerHTML='<p class="empty-state">Hier ist noch Platz für deine Apps.<br>Öffne <a href="/admin" style="color:var(--accent)">/admin</a>, um HomeHub einzurichten.</p>';return}apps.forEach(a=>grid.append(tile(a,state.admin)));if(state.admin){const add=document.createElement('button');add.className='app-card add-card';add.innerHTML='<span class="icon-box">＋</span><span class="app-name">Web-App hinzufügen</span><span class="app-status">NEUE KACHEL</span>';add.onclick=()=>openApp();grid.append(add);const settings=document.createElement('button');settings.className='app-card';settings.innerHTML='<span class="icon-box"><span class="fallback-icon">⚙</span></span><span class="app-name">Einstellungen</span><span class="app-status">HOMEHUB</span>';settings.onclick=openSettings;grid.append(settings);$('#headline').innerHTML='Dein Hub.<br><em>Deine Regeln.</em>';$('#subhead').textContent='Apps ordnen, ergänzen und HomeHub anpassen.';$('#eyebrow').textContent='ADMIN-BEREICH · HOMEHUB';}else{$('#headline').innerHTML='Alles an seinem<br><em>Platz.</em>';$('#subhead').textContent='Deine Dienste. Ein vertrauter Startpunkt.';$('#eyebrow').textContent='DEIN NETZWERK · AN EINEM ORT';}}
-async function load(){state=await api('state');if(location.pathname.startsWith('/admin')&&!state.admin){openLogin(state.setup);return}overlay.classList.add('hidden');render()}
-function openLogin(setup){$('#login-eyebrow').textContent=setup?'ERSTEINRICHTUNG':'ADMIN-ZUGANG';$('#login-title').textContent=setup?'HomeHub gehört dir.':'Willkommen zurück.';$('#login-copy').textContent=setup?'Lege ein sicheres Admin-Passwort fest. Mindestens 10 Zeichen.':'Melde dich an, um HomeHub zu verwalten.';$('#login-submit').innerHTML=setup?'Passwort festlegen <span>→</span>':'Anmelden <span>→</span>';$('#password').autocomplete=setup?'new-password':'current-password';$('#password').minLength=setup?10:1;$('#login-error').textContent='';overlay.classList.remove('hidden');setTimeout(()=>$('#password').focus(),80)}
-$('#login-form').onsubmit=async e=>{e.preventDefault();try{await api('login',{method:'POST',body:JSON.stringify({password:$('#password').value,remember:$('#remember').checked})});location.href='/admin'}catch(err){$('#login-error').textContent=err.message}};$('#close-login').onclick=()=>{overlay.classList.add('hidden');if(location.pathname.startsWith('/admin'))location.href='/'};overlay.addEventListener('click',e=>{if(e.target===overlay&&location.pathname==='/admin')location.href='/'});
-function hideMenu(){menu?.remove();menu=null}document.addEventListener('click',hideMenu);function showContext(x,y,app){hideMenu();menu=document.createElement('div');menu.className='context-menu';menu.style.left=Math.min(x,innerWidth-165)+'px';menu.style.top=Math.min(y,innerHeight-100)+'px';menu.innerHTML='<button data-action="edit">Bearbeiten</button><button class="danger" data-action="delete">Löschen</button>';document.body.append(menu);menu.onclick=async e=>{const act=e.target.dataset.action;if(act==='edit')openApp(app);if(act==='delete'&&confirm(`„${app.name}“ wirklich löschen?`)){await api('apps/'+app.id,{method:'DELETE'});await load()}hideMenu()}}
-function appDialog(app){editing=app||null;iconData=app?.icon||null;const dlg=document.createElement('div');dlg.className='overlay';dlg.id='modal';dlg.innerHTML=`<section class="dialog modal-wide"><button class="close" data-close>×</button><p class="eyebrow">${app?'APP BEARBEITEN':'NEUE APP'}</p><h2>${app?'Kachel anpassen.':'Was kommt dazu?'}</h2><p class="dialog-copy">Ein Name, ein Icon und der Weg zu deiner App.</p><form id="app-form"><div class="form-grid"><div class="full"><span class="field-label">App-Icon · max. 5 MB</span><div class="file-row"><span class="preview-icon" id="icon-preview">${app?.icon?`<img src="${app.icon}">`:'＋'}</span><label class="tool-button file-button">Bild auswählen<input type="file" id="icon-file" accept="image/*"></label><span class="mono" style="font-size:8px;color:var(--dim)">PNG · JPG · SVG · WEBP</span></div></div><div class="full"><label class="field-label" for="app-name">Anzeigename</label><input class="field" id="app-name" required maxlength="60" value="${esc(app?.name||'')}" placeholder="z. B. Plex"></div><div><label class="field-label" for="app-address">IP-Adresse / lokale URL</label><input class="field" id="app-address" required value="${esc(app?.address||'')}" placeholder="http://192.168.1.20:32400"></div><div><label class="field-label" for="app-url">Proxy-URL · optional</label><input class="field" id="app-url" value="${esc(app?.url||'')}" placeholder="https://plex.mein-netz.de"></div><div class="full toggle-row"><span class="toggle-copy"><strong>Für alle sichtbar</strong><small>Ausgeschaltet: nur im Adminbereich</small></span><input class="switch" id="app-public" type="checkbox" ${app?.public!==false?'checked':''}></div></div><p class="error" id="app-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern <span>→</span></button></div></form></section>`;document.body.append(dlg);dlg.querySelectorAll('[data-close]').forEach(x=>x.onclick=()=>dlg.remove());dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.remove()});$('#icon-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(f.size>5*1024*1024){$('#app-error').textContent='Das Icon darf maximal 5 MB groß sein.';return}iconData=await fileData(f);$('#icon-preview').innerHTML=`<img src="${iconData}">`};$('#app-form').onsubmit=async e=>{e.preventDefault();try{const payload={name:$('#app-name').value.trim(),address:normalizeUrl($('#app-address').value.trim()),url:$('#app-url').value.trim()?normalizeUrl($('#app-url').value.trim()):null,icon:iconData,public:$('#app-public').checked,order:app?.order??state.apps.length};await api('apps'+(app?'/'+app.id:''),{method:app?'PUT':'POST',body:JSON.stringify(payload)});dlg.remove();await load()}catch(err){$('#app-error').textContent=err.message}}}
-function openApp(app){appDialog(app)}function normalizeUrl(value){const url=/^[a-z][a-z0-9+.-]*:\/\//i.test(value)?value:'http://'+value;if(!/^https?:\/\//i.test(url)||/\s/.test(url))throw Error('Bitte eine gültige HTTP- oder HTTPS-Adresse eingeben.');return url}
-function fileData(file){return new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(file)})}
-function openSettings(){const dlg=document.createElement('div');dlg.className='overlay';dlg.innerHTML=`<section class="dialog modal-wide"><button class="close" data-close>×</button><p class="eyebrow">HOMEHUB</p><h2>Dein Zuhause.</h2><p class="dialog-copy">Version ${state.version} · Einstellungen</p><form id="settings-form"><div class="form-grid"><div class="full"><span class="field-label">Dashboard-Hintergrundbild · max. 5 MB</span><label class="tool-button file-button">${state.background?'Bild ändern':'Bild auswählen'}<input type="file" id="bg-file" accept="image/*"></label><button type="button" class="secondary" id="clear-bg" style="margin-left:7px">Entfernen</button><img class="bg-preview" id="bg-preview" src="${state.background||''}" style="${state.background?'':'display:none'}"></div><div class="full" style="border-top:1px solid var(--line);padding-top:17px;margin-top:3px"><span class="field-label">Admin-Passwort ändern</span></div><div class="full"><label class="field-label" for="current-password">Aktuelles Passwort</label><input class="field" id="current-password" type="password" autocomplete="current-password"></div><div class="full"><label class="field-label" for="new-password">Neues Passwort · mindestens 10 Zeichen</label><input class="field" id="new-password" type="password" autocomplete="new-password"></div></div><p class="error" id="settings-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Schließen</button><button class="primary" type="submit">Speichern <span>→</span></button></div></form></section>`;document.body.append(dlg);let bgData=state.background||'';dlg.querySelectorAll('[data-close]').forEach(x=>x.onclick=()=>dlg.remove());dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.remove()});$('#bg-file').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(f.size>5*1024*1024){$('#settings-error').textContent='Das Bild darf maximal 5 MB groß sein.';return}bgData=await fileData(f);$('#bg-preview').src=bgData;$('#bg-preview').style.display='block'};$('#clear-bg').onclick=()=>{bgData='';$('#bg-preview').style.display='none'};$('#settings-form').onsubmit=async e=>{e.preventDefault();try{await api('settings',{method:'PUT',body:JSON.stringify({background:bgData,current_password:$('#current-password').value||null,new_password:$('#new-password').value||null})});dlg.remove();await load()}catch(err){$('#settings-error').textContent=err.message}}}
-window.addEventListener('keydown',e=>{if(e.key==='Escape'){hideMenu();document.querySelectorAll('#modal').forEach(x=>x.remove());overlay.classList.add('hidden')}});load().catch(console.error);
+const $ = selector => document.querySelector(selector);
+let state = null;
+let menu = null;
+let iconData = null;
+let dragged = null;
+const grid = $('#grid');
+const overlay = $('#overlay');
+const adminPanel = location.pathname.startsWith('/admin');
+
+async function api(path, options = {}) {
+  const response = await fetch('/api/' + path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  if (!response.ok) throw Error((await response.text()) || `Fehler (${response.status})`);
+  return response.status === 204 ? null : response.json();
+}
+
+function esc(value = '') {
+  return String(value).replace(/[&<>"']/g, char => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[char]);
+}
+
+function tile(app, isAdmin = false) {
+  const element = document.createElement('a');
+  element.className = 'app-card' + (isAdmin ? ' is-admin' : '');
+  element.href = `/go/${encodeURIComponent(app.id)}${isAdmin ? '?admin=1' : ''}`;
+  element.target = '_blank';
+  element.rel = 'noopener noreferrer';
+  element.dataset.id = app.id;
+  element.innerHTML = `<span class="icon-box">${app.icon_url
+    ? `<img class="app-icon" src="${app.icon_url}" alt="">`
+    : `<span class="fallback-icon">${esc(app.name.slice(0, 1).toUpperCase())}</span>`
+    }</span><span class="app-name">${esc(app.name)}</span>`;
+  if (isAdmin) {
+    element.draggable = true;
+    element.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      showContext(event.clientX, event.clientY, app);
+    });
+    element.addEventListener('dragstart', event => {
+      dragged = app.id;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', app.id);
+      element.classList.add('dragging');
+    });
+    element.addEventListener('dragend', () => {
+      element.classList.remove('dragging');
+      dragged = null;
+    });
+  }
+  return element;
+}
+
+function render() {
+  const isAdmin = adminPanel && state.admin;
+  document.body.classList.toggle('admin-mode', isAdmin);
+  document.body.classList.toggle('admin-page', isAdmin);
+  $('#topbar').hidden = !isAdmin;
+  $('#admin-brand').textContent = `${state.title || 'HomeHub'} - Adminpanel`;
+  $('#headline').textContent = state.title || 'HomeHub';
+  document.title = isAdmin ? `${state.title || 'HomeHub'} - Adminpanel` : (state.title || 'HomeHub');
+  if (state.background) {
+    document.body.style.background = `linear-gradient(#111819aa,#111819aa),url("${state.background}") center/cover fixed`;
+  } else {
+    document.body.style.background = '';
+  }
+
+  grid.replaceChildren();
+  const apps = state.apps.slice().sort((a, b) => a.order - b.order);
+  apps.forEach(app => grid.append(tile(app, isAdmin)));
+  if (!isAdmin) return;
+
+  const add = document.createElement('button');
+  add.className = 'app-card utility-card add-card';
+  add.innerHTML = '<span class="icon-box">＋</span><span class="app-name">Web-App hinzufügen</span>';
+  add.onclick = () => openApp();
+  grid.append(add);
+
+  const settings = document.createElement('button');
+  settings.className = 'app-card utility-card';
+  settings.innerHTML = '<span class="icon-box"><span class="fallback-icon">⚙</span></span><span class="app-name">Einstellungen</span>';
+  settings.onclick = openSettings;
+  grid.append(settings);
+}
+
+async function load() {
+  state = await api(`state${adminPanel ? '?admin=1' : ''}`);
+  if (adminPanel && !state.admin) {
+    openLogin(state.setup);
+    return;
+  }
+  overlay.classList.add('hidden');
+  render();
+}
+
+function openLogin(setup) {
+  $('#login-eyebrow').textContent = setup ? 'ERSTEINRICHTUNG' : 'ADMIN-ZUGANG';
+  $('#login-title').textContent = setup ? 'HomeHub einrichten' : 'Willkommen zurück';
+  $('#login-copy').textContent = setup
+    ? 'Lege ein Admin-Passwort fest und gib deinem Dashboard einen Titel.'
+    : 'Melde dich an, um HomeHub zu verwalten.';
+  $('#setup-title-row').hidden = !setup;
+  $('#login-submit').textContent = setup ? 'Einrichtung abschließen' : 'Anmelden';
+  $('#password').autocomplete = setup ? 'new-password' : 'current-password';
+  $('#password').minLength = setup ? 10 : 1;
+  $('#login-error').textContent = '';
+  overlay.classList.remove('hidden');
+  setTimeout(() => $('#password').focus(), 80);
+}
+
+$('#login-form').onsubmit = async event => {
+  event.preventDefault();
+  const setup = state?.setup;
+  try {
+    await api('login', {
+      method: 'POST',
+      body: JSON.stringify({
+        password: $('#password').value,
+        remember: $('#remember').checked,
+        title: setup && !$('#skip-title').checked ? ($('#setup-title').value.trim() || null) : null,
+      }),
+    });
+    location.href = '/admin';
+  } catch (error) {
+    $('#login-error').textContent = error.message;
+  }
+};
+
+$('#skip-title').onchange = event => {
+  $('#setup-title').disabled = event.target.checked;
+};
+
+$('#logout-button').onclick = async () => {
+  await api('logout', { method: 'POST' });
+  location.href = '/';
+};
+
+$('#close-login').onclick = () => {
+  overlay.classList.add('hidden');
+  if (adminPanel) location.href = '/';
+};
+overlay.addEventListener('click', event => {
+  if (event.target === overlay && adminPanel) location.href = '/';
+});
+
+function hideMenu() {
+  menu?.remove();
+  menu = null;
+}
+document.addEventListener('click', hideMenu);
+
+function showContext(x, y, app) {
+  hideMenu();
+  menu = document.createElement('div');
+  menu.className = 'context-menu';
+  menu.style.left = Math.min(x, innerWidth - 165) + 'px';
+  menu.style.top = Math.min(y, innerHeight - 100) + 'px';
+  menu.innerHTML = '<button data-action="edit">Bearbeiten</button><button class="danger" data-action="delete">Löschen</button>';
+  document.body.append(menu);
+  menu.onclick = async event => {
+    const action = event.target.dataset.action;
+    if (action === 'edit') openApp(app);
+    if (action === 'delete' && confirm(`„${app.name}“ wirklich löschen?`)) {
+      await api('apps/' + app.id, { method: 'DELETE' });
+      await load();
+    }
+    hideMenu();
+  };
+}
+
+grid.addEventListener('dragover', event => {
+  if (!dragged) return;
+  event.preventDefault();
+  const target = event.target.closest('.app-card[data-id]');
+  if (!target || target.dataset.id === dragged) return;
+  const bounds = target.getBoundingClientRect();
+  const after = event.clientY > bounds.top + bounds.height / 2
+    || (Math.abs(event.clientY - bounds.top - bounds.height / 2) < bounds.height / 3
+      && event.clientX > bounds.left + bounds.width / 2);
+  grid.insertBefore(grid.querySelector(`[data-id="${CSS.escape(dragged)}"]`), after ? target.nextSibling : target);
+});
+grid.addEventListener('drop', async event => {
+  if (!dragged || !state?.admin) return;
+  event.preventDefault();
+  const ids = [...grid.querySelectorAll('.app-card[data-id]')].map(element => element.dataset.id);
+  dragged = null;
+  try {
+    await api('apps/reorder', { method: 'PUT', body: JSON.stringify(ids) });
+    await load();
+  } catch (error) {
+    console.error(error);
+    await load();
+  }
+});
+
+function appDialog(app) {
+  let iconData = null;
+  const dialog = document.createElement('div');
+  dialog.className = 'overlay';
+  dialog.id = 'modal';
+  dialog.innerHTML = `<section class="dialog modal-wide"><button class="close" data-close>×</button><p class="eyebrow">${app ? 'APP BEARBEITEN' : 'NEUE APP'}</p><h2>${app ? 'App bearbeiten' : 'Web-App hinzufügen'}</h2><form id="app-form"><div class="form-grid"><div class="full"><span class="field-label">App-Icon · max. 5 MB</span><div class="file-row"><span class="preview-icon" id="icon-preview">${app?.icon_url ? `<img src="${app.icon_url}">` : '＋'}</span><label class="tool-button file-button">Bild auswählen<input type="file" id="icon-file" accept="image/*"></label><span class="mono" style="font-size:8px;color:var(--dim)">PNG · JPG · SVG · WEBP</span></div></div><div class="full"><label class="field-label" for="app-name">Anzeigename</label><input class="field" id="app-name" required maxlength="60" value="${esc(app?.name || '')}" placeholder="z. B. Plex"></div><div><label class="field-label" for="app-address">IP-Adresse / lokale URL</label><input class="field" id="app-address" required value="${esc(app?.address || '')}" placeholder="http://192.168.1.20:32400"></div><div><label class="field-label" for="app-url">HTTPS-Adresse · optional</label><input class="field" id="app-url" value="${esc(app?.url || '')}" placeholder="https://plex.mein-netz.de"></div><div class="full toggle-row"><span class="toggle-copy"><strong>Für alle sichtbar</strong><small>Ausgeschaltet: nur im Adminpanel</small></span><input class="switch" id="app-public" type="checkbox" ${app?.public !== false ? 'checked' : ''}></div></div><p class="error" id="app-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form></section>`;
+  document.body.append(dialog);
+  dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = () => dialog.remove());
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.remove(); });
+  dialog.querySelector('#icon-file').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      dialog.querySelector('#app-error').textContent = 'Das Icon darf maximal 5 MB groß sein.';
+      return;
+    }
+    iconData = await fileData(file);
+    dialog.querySelector('#icon-preview').innerHTML = `<img src="${iconData}">`;
+  };
+  dialog.querySelector('#app-form').onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const read = selector => dialog.querySelector(selector).value.trim();
+      const payload = {
+        name: read('#app-name'),
+        address: normalizeUrl(read('#app-address')),
+        url: read('#app-url') ? normalizeUrl(read('#app-url')) : null,
+        icon: iconData,
+        public: dialog.querySelector('#app-public').checked,
+        order: app?.order ?? state.apps.length,
+      };
+      await api('apps' + (app ? '/' + app.id : ''), {
+        method: app ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      dialog.remove();
+      await load();
+    } catch (error) {
+      dialog.querySelector('#app-error').textContent = error.message;
+    }
+  };
+}
+
+function openApp(app) { appDialog(app); }
+function normalizeUrl(value) {
+  const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : 'http://' + value;
+  if (!/^https?:\/\//i.test(url) || /\s/.test(url)) {
+    throw Error('Bitte eine gültige HTTP- oder HTTPS-Adresse eingeben.');
+  }
+  return url;
+}
+function fileData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function openSettings() {
+  const dialog = document.createElement('div');
+  dialog.className = 'overlay';
+  dialog.id = 'modal';
+  dialog.innerHTML = `<section class="dialog modal-wide"><button class="close" data-close>×</button><p class="eyebrow">EINSTELLUNGEN</p><h2>HomeHub anpassen</h2><p class="dialog-copy">Version ${state.version}</p><form id="settings-form"><div class="form-grid"><div class="full"><label class="field-label" for="dashboard-title">Überschrift</label><input class="field" id="dashboard-title" required maxlength="80" value="${esc(state.title || 'HomeHub')}"></div><div class="full"><span class="field-label">Dashboard-Hintergrundbild · max. 5 MB</span><label class="tool-button file-button">${state.background ? 'Bild ändern' : 'Bild auswählen'}<input type="file" id="bg-file" accept="image/*"></label><button type="button" class="secondary" id="clear-bg">Entfernen</button><img class="bg-preview" id="bg-preview" src="${state.background || ''}" style="${state.background ? '' : 'display:none'}"></div><div class="full section-divider"><span class="field-label">Admin-Passwort ändern</span></div><div class="full"><label class="field-label" for="current-password">Aktuelles Passwort</label><input class="field" id="current-password" type="password" autocomplete="current-password"></div><div class="full"><label class="field-label" for="new-password">Neues Passwort · mindestens 10 Zeichen</label><input class="field" id="new-password" type="password" autocomplete="new-password"></div></div><p class="error" id="settings-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form></section>`;
+  document.body.append(dialog);
+  let background = null;
+  dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = () => dialog.remove());
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.remove(); });
+  dialog.querySelector('#bg-file').onchange = async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      dialog.querySelector('#settings-error').textContent = 'Das Bild darf maximal 5 MB groß sein.';
+      return;
+    }
+    background = await fileData(file);
+    const preview = dialog.querySelector('#bg-preview');
+    preview.src = background;
+    preview.style.display = 'block';
+  };
+  dialog.querySelector('#clear-bg').onclick = () => {
+    background = '';
+    dialog.querySelector('#bg-preview').style.display = 'none';
+  };
+  dialog.querySelector('#settings-form').onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await api('settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: dialog.querySelector('#dashboard-title').value.trim(),
+          background,
+          current_password: dialog.querySelector('#current-password').value || null,
+          new_password: dialog.querySelector('#new-password').value || null,
+        }),
+      });
+      dialog.remove();
+      await load();
+    } catch (error) {
+      dialog.querySelector('#settings-error').textContent = error.message;
+    }
+  };
+}
+
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    hideMenu();
+    document.querySelectorAll('#modal').forEach(element => element.remove());
+    if (adminPanel) overlay.classList.add('hidden');
+  }
+});
+
+load().catch(error => {
+  console.error(error);
+  $('#headline').textContent = 'HomeHub';
+});

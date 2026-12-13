@@ -1,33 +1,599 @@
-use argon2::{password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
-use axum::{extract::{DefaultBodyLimit, Path, State}, http::{header, HeaderMap, HeaderValue, StatusCode}, response::{IntoResponse, Response}, routing::{get, post, put}, Json, Router};
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use axum::{
+    body::Body,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post, put},
+    Json, Router,
+};
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::RwLock;
 use tower_http::{services::ServeDir, trace::TraceLayer};
-use axum::response::Html;
 use uuid::Uuid;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_ICON: usize = 5 * 1024 * 1024;
-#[derive(Clone, Serialize, Deserialize, Default)] struct Config { password_hash: Option<String>, apps: Vec<App>, background: Option<String> }
-#[derive(Clone, Serialize, Deserialize)] struct App { id: String, name: String, address: String, url: Option<String>, icon: Option<String>, public: bool, order: usize }
-#[derive(Clone, Deserialize)] struct PasswordInput { password: String, remember: bool }
-#[derive(Clone, Deserialize)] struct AppInput { name: String, address: String, url: Option<String>, icon: Option<String>, public: bool, order: usize }
-#[derive(Clone, Deserialize)] struct SettingsInput { background: Option<String>, current_password: Option<String>, new_password: Option<String> }
-#[derive(Clone)] struct AppState { config: Arc<RwLock<Config>>, file: Arc<PathBuf>, sessions: Arc<RwLock<HashMap<String, bool>>> }
+const DEFAULT_TITLE: &str = "HomeHub";
 
-async fn save(s: &AppState) { if let Ok(data) = serde_json::to_vec_pretty(&*s.config.read().await) { let _ = tokio::fs::write(&*s.file, data).await; } }
-async fn is_admin(headers: &HeaderMap, s: &AppState) -> bool { let token = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).and_then(|c| c.split(';').find_map(|p| p.trim().strip_prefix("homehub_session="))).unwrap_or(""); s.sessions.read().await.contains_key(token) }
-async fn public_config(State(s): State<AppState>, headers: HeaderMap) -> Response { let c=s.config.read().await; let admin=is_admin(&headers,&s).await; let mut r=Json(serde_json::json!({"setup":c.password_hash.is_none(),"admin":admin,"apps":c.apps.iter().filter(|a| admin || a.public).collect::<Vec<_>>(),"background":c.background,"version":VERSION})).into_response(); r.headers_mut().insert(header::CACHE_CONTROL,HeaderValue::from_static("no-store")); r }
-async fn login(State(s): State<AppState>, Json(body): Json<PasswordInput>) -> Response { let mut c=s.config.write().await; if c.password_hash.is_none() { if body.password.trim().len()<10 { return (StatusCode::BAD_REQUEST,"Das Passwort muss mindestens 10 Zeichen lang sein.").into_response(); } let salt=SaltString::generate(&mut OsRng); c.password_hash=Some(Argon2::default().hash_password(body.password.as_bytes(),&salt).unwrap().to_string()); drop(c); save(&s).await; } else { let hash=c.password_hash.as_ref().unwrap(); if PasswordHash::new(hash).ok().and_then(|h| Argon2::default().verify_password(body.password.as_bytes(),&h).ok()).is_none() { return (StatusCode::UNAUTHORIZED,"Passwort stimmt nicht.").into_response(); } }
- let token: String=rand::thread_rng().sample_iter(&Alphanumeric).take(48).map(char::from).collect(); s.sessions.write().await.insert(token.clone(),true); let mut r=Json(serde_json::json!({"ok":true})).into_response(); let age=if body.remember {"; Max-Age=2592000"} else {""}; r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_str(&format!("homehub_session={token}; Path=/; HttpOnly; SameSite=Lax{age}")).unwrap()); r }
-async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response { let token=headers.get(header::COOKIE).and_then(|v|v.to_str().ok()).and_then(|c|c.split(';').find_map(|p|p.trim().strip_prefix("homehub_session="))).unwrap_or("").to_string(); s.sessions.write().await.remove(&token); let mut r=Json(serde_json::json!({"ok":true})).into_response(); r.headers_mut().insert(header::SET_COOKIE,HeaderValue::from_static("homehub_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));r }
-fn safe_http_url(value: &str) -> bool { let v=value.trim().to_ascii_lowercase(); (v.starts_with("http://") || v.starts_with("https://")) && !v.chars().any(char::is_whitespace) }
-fn denied()->Response {(StatusCode::UNAUTHORIZED,"Admin-Anmeldung erforderlich.").into_response()}
-async fn add_app(State(s):State<AppState>, h:HeaderMap, Json(body):Json<AppInput>)->Response { if !is_admin(&h,&s).await{return denied()} if body.name.trim().is_empty()||body.address.trim().is_empty(){return (StatusCode::BAD_REQUEST,"Name und IP-Adresse sind erforderlich.").into_response()} if !safe_http_url(&body.address) || body.url.as_deref().is_some_and(|u| !u.trim().is_empty() && !safe_http_url(u)){return (StatusCode::BAD_REQUEST,"Nur HTTP- und HTTPS-Adressen sind erlaubt.").into_response()} if let Some(icon)=&body.icon {if icon.len()>((MAX_ICON * 4) / 3 + 1024){return (StatusCode::PAYLOAD_TOO_LARGE,"Icon ist größer als 5 MB.").into_response()}} let mut c=s.config.write().await;c.apps.push(App{id:Uuid::new_v4().to_string(),name:body.name,address:body.address,url:body.url.filter(|x|!x.trim().is_empty()),icon:body.icon,public:body.public,order:body.order});drop(c);save(&s).await; (StatusCode::CREATED,Json(serde_json::json!({"ok":true}))).into_response() }
-async fn edit_app(State(s):State<AppState>,h:HeaderMap,Path(id):Path<String>,Json(b):Json<AppInput>)->Response{if !is_admin(&h,&s).await{return denied()} if b.name.trim().is_empty() || b.address.trim().is_empty() || !safe_http_url(&b.address) || b.url.as_deref().is_some_and(|u| !u.trim().is_empty() && !safe_http_url(u)){return (StatusCode::BAD_REQUEST,"Name und gültige HTTP- oder HTTPS-Adresse sind erforderlich.").into_response()} if b.icon.as_ref().is_some_and(|i|i.len()>((MAX_ICON*4)/3+1024)){return (StatusCode::PAYLOAD_TOO_LARGE,"Icon ist größer als 5 MB.").into_response()}let mut c=s.config.write().await;if let Some(a)=c.apps.iter_mut().find(|a|a.id==id){a.name=b.name;a.address=b.address;a.url=b.url;a.icon=b.icon;a.public=b.public;a.order=b.order}else{return StatusCode::NOT_FOUND.into_response()}drop(c);save(&s).await;StatusCode::NO_CONTENT.into_response()}
-async fn remove_app(State(s):State<AppState>,h:HeaderMap,Path(id):Path<String>)->Response{if !is_admin(&h,&s).await{return denied()}s.config.write().await.apps.retain(|a|a.id!=id);save(&s).await;StatusCode::NO_CONTENT.into_response()}
-async fn settings(State(s):State<AppState>,h:HeaderMap,Json(b):Json<SettingsInput>)->Response{if !is_admin(&h,&s).await{return denied()}let mut c=s.config.write().await;if let Some(ref new)=b.new_password{if new.len()<10{return (StatusCode::BAD_REQUEST,"Neues Passwort muss mindestens 10 Zeichen lang sein.").into_response()}let old=c.password_hash.as_ref().and_then(|x|PasswordHash::new(x).ok());if old.as_ref().and_then(|hash|Argon2::default().verify_password(b.current_password.as_deref().unwrap_or("").as_bytes(),hash).ok()).is_none(){return (StatusCode::UNAUTHORIZED,"Aktuelles Passwort stimmt nicht.").into_response()}}if let Some(bg)=b.background{if bg.len()>((MAX_ICON*4)/3+1024){return (StatusCode::PAYLOAD_TOO_LARGE,"Bild zu groß.").into_response()}c.background=if bg.is_empty(){None}else{Some(bg)}}if let Some(new)=b.new_password{let salt=SaltString::generate(&mut OsRng);c.password_hash=Some(Argon2::default().hash_password(new.as_bytes(),&salt).unwrap().to_string());}drop(c);save(&s).await;StatusCode::NO_CONTENT.into_response()}
-async fn reorder(State(s):State<AppState>,h:HeaderMap,Json(ids):Json<Vec<String>>)->Response{if !is_admin(&h,&s).await{return denied()}let mut c=s.config.write().await;for (i,id) in ids.iter().enumerate(){if let Some(a)=c.apps.iter_mut().find(|a|&a.id==id){a.order=i}}drop(c);save(&s).await;StatusCode::NO_CONTENT.into_response()}
-#[tokio::main] async fn main(){let file=PathBuf::from(std::env::var("HOMEHUB_DATA").unwrap_or_else(|_|"/data/homehub.json".into()));if let Some(p)=file.parent(){let _=tokio::fs::create_dir_all(p).await;}let cfg=tokio::fs::read(&file).await.ok().and_then(|v|serde_json::from_slice(&v).ok()).unwrap_or_default();let s=AppState{config:Arc::new(RwLock::new(cfg)),file:Arc::new(file),sessions:Arc::new(RwLock::new(HashMap::new()))};let app=Router::new().route("/admin",get(|| async { Html(include_str!("../public/index.html")) })).route("/admin/",get(|| async { Html(include_str!("../public/index.html")) })).route("/api/state",get(public_config)).route("/api/login",post(login)).route("/api/logout",post(logout)).route("/api/apps",post(add_app)).route("/api/apps/reorder",put(reorder)).route("/api/apps/:id",put(edit_app).delete(remove_app)).route("/api/settings",put(settings)).fallback_service(ServeDir::new("/app/public").append_index_html_on_directories(true)).layer(DefaultBodyLimit::max(12*1024*1024)).layer(TraceLayer::new_for_http()).with_state(s);let addr:SocketAddr=std::env::var("BIND_ADDR").unwrap_or_else(|_|"0.0.0.0:8080".into()).parse().unwrap();println!("HomeHub {VERSION} listening on {addr}");let listener=tokio::net::TcpListener::bind(addr).await.unwrap();axum::serve(listener,app).await.unwrap()}
+#[derive(Clone, Serialize, Deserialize)]
+struct Config {
+    password_hash: Option<String>,
+    apps: Vec<App>,
+    background: Option<String>,
+    #[serde(default = "default_title")]
+    title: String,
+}
+
+fn default_title() -> String {
+    DEFAULT_TITLE.to_string()
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            password_hash: None,
+            apps: Vec::new(),
+            background: None,
+            title: default_title(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct App {
+    id: String,
+    name: String,
+    address: String,
+    url: Option<String>,
+    icon: Option<String>,
+    public: bool,
+    order: usize,
+}
+
+#[derive(Clone, Deserialize)]
+struct PasswordInput {
+    password: String,
+    remember: bool,
+    title: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+struct AppInput {
+    name: String,
+    address: String,
+    url: Option<String>,
+    icon: Option<String>,
+    public: bool,
+    order: usize,
+}
+
+#[derive(Clone, Deserialize)]
+struct SettingsInput {
+    background: Option<String>,
+    current_password: Option<String>,
+    new_password: Option<String>,
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StateQuery {
+    admin: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct NavigateQuery {
+    admin: Option<bool>,
+}
+
+#[derive(Clone)]
+struct AppState {
+    config: Arc<RwLock<Config>>,
+    file: Arc<PathBuf>,
+    sessions: Arc<RwLock<HashMap<String, bool>>>,
+}
+
+async fn save(s: &AppState) {
+    if let Ok(data) = serde_json::to_vec_pretty(&*s.config.read().await) {
+        let _ = tokio::fs::write(&*s.file, data).await;
+    }
+}
+
+fn session_token(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| {
+            c.split(';')
+                .find_map(|p| p.trim().strip_prefix("homehub_session="))
+        })
+        .unwrap_or("")
+}
+
+async fn is_admin(headers: &HeaderMap, s: &AppState) -> bool {
+    s.sessions.read().await.contains_key(session_token(headers))
+}
+
+async fn public_config(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<StateQuery>,
+) -> Response {
+    let c = s.config.read().await;
+    let admin = query.admin.unwrap_or(false) && is_admin(&headers, &s).await;
+    let apps: Vec<serde_json::Value> = c
+        .apps
+        .iter()
+        .filter(|a| admin || a.public)
+        .map(|app| {
+            serde_json::json!({
+                "id": app.id,
+                "name": app.name,
+                "address": app.address,
+                "url": app.url,
+                "icon_url": app.icon.as_ref().map(|_| format!("/api/apps/{}/icon{}", app.id, if admin { "?admin=1" } else { "" })),
+                "public": app.public,
+                "order": app.order
+            })
+        })
+        .collect();
+    let mut response = Json(serde_json::json!({
+        "setup": c.password_hash.is_none(),
+        "admin": admin,
+        "apps": apps,
+        "background": c.background.as_ref().map(|_| "/api/background"),
+        "title": c.title,
+        "version": VERSION
+    }))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn app_icon(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<NavigateQuery>,
+) -> Response {
+    let allow_private = query.admin.unwrap_or(false) && is_admin(&headers, &s).await;
+    let config = s.config.read().await;
+    let Some(app) = config.apps.iter().find(|app| app.id == id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !app.public && !allow_private {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(icon) = app.icon.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some((metadata, encoded)) = icon.split_once(',') else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(content_type) = metadata
+        .strip_prefix("data:")
+        .and_then(|value| value.strip_suffix(";base64"))
+        .filter(|value| value.starts_with("image/"))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = STANDARD.decode(encoded) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(content_type) = HeaderValue::from_str(content_type) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = Response::new(Body::from(bytes));
+    response.headers_mut().insert(header::CONTENT_TYPE, content_type);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn background_image(State(s): State<AppState>) -> Response {
+    let config = s.config.read().await;
+    let Some(background) = config.background.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some((metadata, encoded)) = background.split_once(',') else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(content_type) = metadata
+        .strip_prefix("data:")
+        .and_then(|value| value.strip_suffix(";base64"))
+        .filter(|value| value.starts_with("image/"))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = STANDARD.decode(encoded) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(content_type) = HeaderValue::from_str(content_type) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut response = Response::new(Body::from(bytes));
+    response.headers_mut().insert(header::CONTENT_TYPE, content_type);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn login(State(s): State<AppState>, Json(body): Json<PasswordInput>) -> Response {
+    let mut c = s.config.write().await;
+    if c.password_hash.is_none() {
+        if body.password.trim().len() < 10 {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Das Passwort muss mindestens 10 Zeichen lang sein.",
+            )
+                .into_response();
+        }
+        c.password_hash = Some(
+            Argon2::default()
+                .hash_password(
+                    body.password.as_bytes(),
+                    &SaltString::generate(&mut OsRng),
+                )
+                .unwrap()
+                .to_string(),
+        );
+        c.title = body
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(default_title);
+        if c.title.chars().count() > 80 {
+            c.title = c.title.chars().take(80).collect();
+        }
+        drop(c);
+        save(&s).await;
+    } else {
+        let hash = c.password_hash.as_ref().unwrap();
+        if PasswordHash::new(hash)
+            .ok()
+            .and_then(|h| Argon2::default().verify_password(body.password.as_bytes(), &h).ok())
+            .is_none()
+        {
+            return (StatusCode::UNAUTHORIZED, "Passwort stimmt nicht.").into_response();
+        }
+    }
+
+    let token: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(48)
+        .map(char::from)
+        .collect();
+    s.sessions.write().await.insert(token.clone(), true);
+    let mut response = Json(serde_json::json!({ "ok": true })).into_response();
+    let age = if body.remember {
+        "; Max-Age=2592000"
+    } else {
+        ""
+    };
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&format!(
+            "homehub_session={token}; Path=/; HttpOnly; SameSite=Lax{age}"
+        ))
+        .unwrap(),
+    );
+    response
+}
+
+async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    s.sessions.write().await.remove(session_token(&headers));
+    let mut response = Json(serde_json::json!({ "ok": true })).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "homehub_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax",
+        ),
+    );
+    response
+}
+
+fn safe_http_url(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase();
+    (value.starts_with("http://") || value.starts_with("https://"))
+        && !value.chars().any(char::is_whitespace)
+}
+
+fn denied() -> Response {
+    (StatusCode::UNAUTHORIZED, "Admin-Anmeldung erforderlich.").into_response()
+}
+
+async fn add_app(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AppInput>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    if body.name.trim().is_empty()
+        || body.address.trim().is_empty()
+        || !safe_http_url(&body.address)
+        || body
+            .url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty() && !safe_http_url(url))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Name und gültige HTTP- oder HTTPS-Adressen sind erforderlich.",
+        )
+            .into_response();
+    }
+    if body
+        .icon
+        .as_ref()
+        .is_some_and(|icon| icon.len() > (MAX_ICON * 4 / 3 + 1024))
+    {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Icon ist größer als 5 MB.").into_response();
+    }
+    let mut c = s.config.write().await;
+    c.apps.push(App {
+        id: Uuid::new_v4().to_string(),
+        name: body.name.trim().to_string(),
+        address: body.address.trim().to_string(),
+        url: body.url.filter(|url| !url.trim().is_empty()),
+        icon: body.icon,
+        public: body.public,
+        order: body.order,
+    });
+    drop(c);
+    save(&s).await;
+    (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+async fn edit_app(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<AppInput>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    if body.name.trim().is_empty()
+        || body.address.trim().is_empty()
+        || !safe_http_url(&body.address)
+        || body
+            .url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty() && !safe_http_url(url))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Name und gültige HTTP- oder HTTPS-Adressen sind erforderlich.",
+        )
+            .into_response();
+    }
+    if body
+        .icon
+        .as_ref()
+        .is_some_and(|icon| icon.len() > (MAX_ICON * 4 / 3 + 1024))
+    {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Icon ist größer als 5 MB.").into_response();
+    }
+    let mut c = s.config.write().await;
+    if let Some(app) = c.apps.iter_mut().find(|app| app.id == id) {
+        app.name = body.name.trim().to_string();
+        app.address = body.address.trim().to_string();
+        app.url = body.url.filter(|url| !url.trim().is_empty());
+        if body.icon.is_some() {
+            app.icon = body.icon;
+        }
+        app.public = body.public;
+        app.order = body.order;
+    } else {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    drop(c);
+    save(&s).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn remove_app(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    s.config.write().await.apps.retain(|app| app.id != id);
+    save(&s).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn settings(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<SettingsInput>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    let mut c = s.config.write().await;
+    if let Some(ref new_password) = body.new_password {
+        if new_password.len() < 10 {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Neues Passwort muss mindestens 10 Zeichen lang sein.",
+            )
+                .into_response();
+        }
+        let old_hash = c.password_hash.as_ref().and_then(|hash| PasswordHash::new(hash).ok());
+        if old_hash
+            .as_ref()
+            .and_then(|hash| {
+                Argon2::default()
+                    .verify_password(body.current_password.as_deref().unwrap_or("").as_bytes(), hash)
+                    .ok()
+            })
+            .is_none()
+        {
+            return (StatusCode::UNAUTHORIZED, "Aktuelles Passwort stimmt nicht.").into_response();
+        }
+    }
+    if let Some(background) = body.background {
+        if background.len() > (MAX_ICON * 4 / 3 + 1024) {
+            return (StatusCode::PAYLOAD_TOO_LARGE, "Bild zu groß.").into_response();
+        }
+        c.background = if background.is_empty() {
+            None
+        } else {
+            Some(background)
+        };
+    }
+    if let Some(title) = body.title {
+        let title = title.trim();
+        if title.is_empty() || title.chars().count() > 80 {
+            return (
+                StatusCode::BAD_REQUEST,
+                "Der Titel muss zwischen 1 und 80 Zeichen lang sein.",
+            )
+                .into_response();
+        }
+        c.title = title.to_string();
+    }
+    if let Some(new_password) = body.new_password {
+        c.password_hash = Some(
+            Argon2::default()
+                .hash_password(
+                    new_password.as_bytes(),
+                    &SaltString::generate(&mut OsRng),
+                )
+                .unwrap()
+                .to_string(),
+        );
+    }
+    drop(c);
+    save(&s).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn reorder(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(ids): Json<Vec<String>>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    let mut c = s.config.write().await;
+    for (index, id) in ids.iter().enumerate() {
+        if let Some(app) = c.apps.iter_mut().find(|app| &app.id == id) {
+            app.order = index;
+        }
+    }
+    drop(c);
+    save(&s).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn navigate(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<NavigateQuery>,
+) -> Response {
+    let allow_private = query.admin.unwrap_or(false) && is_admin(&headers, &s).await;
+    let app = {
+        let config = s.config.read().await;
+        let Some(app) = config.apps.iter().find(|app| app.id == id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !app.public && !allow_private {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        (app.url.clone(), app.address.clone())
+    };
+    let (url, address) = app;
+    let destination = if let Some(url) = url {
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .redirect(reqwest::redirect::Policy::limited(5))
+            .build()
+        {
+            Ok(client) => client,
+            Err(_) => return Redirect::temporary(&address).into_response(),
+        };
+        match client.get(&url).send().await {
+            Ok(response) if response.status().as_u16() < 500 => url,
+            _ => address,
+        }
+    } else {
+        address
+    };
+    Redirect::temporary(&destination).into_response()
+}
+
+#[tokio::main]
+async fn main() {
+    let file = PathBuf::from(
+        std::env::var("HOMEHUB_DATA").unwrap_or_else(|_| "/data/homehub.json".into()),
+    );
+    if let Some(parent) = file.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let config = tokio::fs::read(&file)
+        .await
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default();
+    let state = AppState {
+        config: Arc::new(RwLock::new(config)),
+        file: Arc::new(file),
+        sessions: Arc::new(RwLock::new(HashMap::new())),
+    };
+    let app = Router::new()
+        .route(
+            "/admin",
+            get(|| async { Html(include_str!("../public/index.html")) }),
+        )
+        .route(
+            "/admin/",
+            get(|| async { Html(include_str!("../public/index.html")) }),
+        )
+        .route("/api/state", get(public_config))
+        .route("/api/background", get(background_image))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/apps", post(add_app))
+        .route("/api/apps/reorder", put(reorder))
+        .route("/api/apps/:id", put(edit_app).delete(remove_app))
+        .route("/api/apps/:id/icon", get(app_icon))
+        .route("/api/settings", put(settings))
+        .route("/go/:id", get(navigate))
+        .fallback_service(ServeDir::new("/app/public").append_index_html_on_directories(true))
+        .layer(DefaultBodyLimit::max(12 * 1024 * 1024))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state);
+    let address: SocketAddr = std::env::var("BIND_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8080".into())
+        .parse()
+        .unwrap();
+    println!("HomeHub {VERSION} listening on {address}");
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
