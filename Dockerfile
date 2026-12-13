@@ -5,6 +5,9 @@ COPY src ./src
 RUN cargo build --release
 
 FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/ESG-200/HomeHub" \
+      org.opencontainers.image.description="A lightweight, self-hosted dashboard for your home lab" \
+      org.opencontainers.image.licenses="MIT"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 --create-home homehub
 WORKDIR /app
 COPY --from=build /build/target/release/homehub /usr/local/bin/homehub
