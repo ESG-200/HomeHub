@@ -12,16 +12,33 @@ A small, self-hosted dashboard for the services on your home network. HomeHub is
 - Local address with an optional reverse-proxy URL
 - Persistent configuration in `/data/homehub.json`
 
-## Run with Docker Compose
+## Run on a NAS with Docker Compose
 
-1. Copy this repository to your server or NAS.
-2. In `compose.yaml`, replace `ghcr.io/YOUR_GITHUB_USERNAME/homehub:0.1.0` with your published image, or remove the `image:` line to build locally.
-3. Run `docker compose up -d --build`.
-4. Open `http://SERVER-IP:8080`. Open `http://SERVER-IP:8080/admin` to set the initial admin password.
+The ready-to-use [compose.yaml](compose.yaml) targets UGREEN UGOS Pro and can also be adapted for Synology, TrueNAS, and other Docker hosts.
 
-The `./data` directory stores HomeHub's configuration. Back it up to preserve your app list and settings. The container runs as an unprivileged user. To use a reverse proxy, forward HTTP traffic to port 8080 and configure TLS at the proxy.
+1. Create `/volume1/docker/homehub/data` on the NAS. In UGOS, use **Files → Copy storage path** to confirm the actual host path for your shared folder. Set that path as `source:` in `compose.yaml`.
+2. Make sure the data directory is writable by the UID and GID from the `user:` line. The sample uses `1000:10`; adjust it to the account that owns or can write to the directory. HomeHub only needs write access to `/data`.
+3. When the image is available, add the Compose project in **Docker → Project** in UGOS and start it.
+4. Open `http://NAS-IP:8080`, then open `http://NAS-IP:8080/admin` to set the initial admin password.
 
-On NAS systems with a Compose UI, use this repository's `compose.yaml`; adjust the host path for the data volume and the published port to fit your setup.
+The `create_host_path: false` setting makes Compose fail clearly if the host directory is missing instead of silently creating it with unexpected ownership. Change the left side of the port mapping if port 8080 is already in use.
+
+For reverse-proxy access, route the proxy to port 8080 and configure TLS at the proxy. The optional proxy URL you enter for each app is opened directly by the browser; HomeHub does not proxy requests to those services.
+
+## Publish an image to GitHub Container Registry
+
+The workflow at `.github/workflows/publish-image.yml` builds Linux `amd64` and `arm64` images and publishes them to `ghcr.io/esg-200/homehub` whenever a version tag such as `v0.1.0` is pushed. It uses GitHub Actions' automatically provided token; no registry password needs to be added as a secret.
+
+To publish a release:
+
+1. Push the workflow and source to GitHub.
+2. Create and push a version tag such as `v0.1.0` (or publish a GitHub Release using that tag).
+3. Wait for the **Publish container image** workflow to finish in the repository's Actions tab.
+4. If the package should be installable without a GitHub login, open **Packages → homehub → Package settings** and change the container package visibility to **Public**. A public GHCR container image can be pulled anonymously. Package visibility is a separate setting from repository visibility, and GitHub does not let a public package be changed back to private.
+
+While the package is private, NAS users need to authenticate to `ghcr.io` with permission to read it before starting Compose. Keep both the repository and package private until you are ready to grant public access.
+
+The Compose file uses the stable version tag `0.1.0`. Future releases publish versioned tags, plus `latest`.
 
 ## App addresses
 
@@ -30,10 +47,10 @@ Enter a full local address such as `http://192.168.1.20:32400`. If a reverse-pro
 ## Development
 
 ```sh
-cargo run
+HOMEHUB_DATA=./data/homehub.json cargo run
 ```
 
-By default HomeHub binds to `0.0.0.0:8080` and stores its configuration at `/data/homehub.json`. Set `HOMEHUB_DATA=./data/homehub.json` when running outside Docker.
+HomeHub binds to `0.0.0.0:8080` by default. The `data` directory stores HomeHub's app list, password hash, and uploaded images; back it up to preserve your setup.
 
 ## Security notes
 
