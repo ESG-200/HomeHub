@@ -119,6 +119,8 @@ struct AppInput {
     address: String,
     url: Option<String>,
     icon: Option<String>,
+    #[serde(default)]
+    remove_icon: bool,
     public: bool,
     order: usize,
 }
@@ -467,6 +469,9 @@ async fn edit_app(
                 .icon
                 .as_deref()
                 .map(|icon| optimized_icon(icon).unwrap_or_else(|| icon.to_string()));
+            app.icon_revision = Uuid::new_v4().to_string();
+        } else if body.remove_icon {
+            app.icon = None;
             app.icon_revision = Uuid::new_v4().to_string();
         }
         app.public = body.public;
