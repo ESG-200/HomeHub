@@ -601,17 +601,20 @@ async fn navigate(
         (app.url.clone(), app.address.clone())
     };
     let (url, address) = app;
-    let destination = if let Some(url) = url {
+    let destination = if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
         let client = match reqwest::Client::builder()
             .timeout(Duration::from_secs(3))
-            .redirect(reqwest::redirect::Policy::limited(5))
+            .user_agent(concat!("HomeHub/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::limited(10))
             .build()
         {
             Ok(client) => client,
             Err(_) => return Redirect::temporary(&address).into_response(),
         };
+        // The proxy URL is preferred only when it answers without a server-side error.
+        // A timeout, DNS/TLS/connect error, or 5xx means the required LAN address is the fallback.
         match client.get(&url).send().await {
-            Ok(response) if response.status().as_u16() < 500 => url,
+            Ok(response) if !response.status().is_server_error() => url,
             _ => address,
         }
     } else {
