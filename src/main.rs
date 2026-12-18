@@ -4,6 +4,8 @@ use argon2::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::ImageEncoder;
+use hickory_resolver::{config::{LookupIpStrategy, NameServerConfigGroup, ResolverConfig, ResolverOpts}, TokioAsyncResolver};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -17,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     io::Cursor,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -38,6 +40,10 @@ struct Config {
     background: Option<String>,
     #[serde(default = "default_title")]
     title: String,
+    #[serde(default)]
+    dns_primary: Option<IpAddr>,
+    #[serde(default)]
+    dns_fallback: Option<IpAddr>,
 }
 
 fn default_title() -> String {
@@ -51,6 +57,8 @@ impl Default for Config {
             apps: Vec::new(),
             background: None,
             title: default_title(),
+            dns_primary: None,
+            dns_fallback: None,
         }
     }
 }
@@ -131,6 +139,8 @@ struct SettingsInput {
     current_password: Option<String>,
     new_password: Option<String>,
     title: Option<String>,
+    dns_primary: Option<String>,
+    dns_fallback: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +216,8 @@ async fn public_config(
         "apps": apps,
         "background": c.background.as_ref().map(|_| "/api/background"),
         "title": c.title,
+        "dns_primary": if admin { c.dns_primary } else { None },
+        "dns_fallback": if admin { c.dns_fallback } else { None },
         "version": VERSION
     }))
     .into_response();
@@ -506,6 +518,21 @@ async fn settings(
         return denied();
     }
     let mut c = s.config.write().await;
+    let parse_dns = |value: &str| -> Result<Option<IpAddr>, std::net::AddrParseError> {
+        let value = value.trim();
+        if value.is_empty() { Ok(None) } else { value.parse().map(Some) }
+    };
+    let primary = match body.dns_primary.as_deref().map(parse_dns).transpose() {
+        Ok(value) => value.unwrap_or(c.dns_primary),
+        Err(_) => return (StatusCode::BAD_REQUEST, "Bitte eine gültige IP für den primären DNS-Server eingeben.").into_response(),
+    };
+    let fallback = match body.dns_fallback.as_deref().map(parse_dns).transpose() {
+        Ok(value) => value.unwrap_or(c.dns_fallback),
+        Err(_) => return (StatusCode::BAD_REQUEST, "Bitte eine gültige IP für den DNS-Fallback eingeben.").into_response(),
+    };
+    if primary.is_none() && fallback.is_some() {
+        return (StatusCode::BAD_REQUEST, "Für den DNS-Fallback ist ein primärer DNS-Server erforderlich.").into_response();
+    }
     if let Some(ref new_password) = body.new_password {
         if new_password.len() < 10 {
             return (
@@ -559,6 +586,8 @@ async fn settings(
                 .to_string(),
         );
     }
+    c.dns_primary = primary;
+    c.dns_fallback = fallback;
     drop(c);
     save(&s).await;
     StatusCode::NO_CONTENT.into_response()
@@ -583,6 +612,49 @@ async fn reorder(
     StatusCode::NO_CONTENT.into_response()
 }
 
+// Resolve each hostname with the configured server first, then the optional fallback.
+struct HomeDns {
+    servers: Vec<TokioAsyncResolver>,
+}
+
+impl HomeDns {
+    fn new(servers: impl Iterator<Item = IpAddr>) -> Self {
+        let servers = servers.map(|ip| {
+            let nameservers = NameServerConfigGroup::from_ips_clear(&[ip], 53, true);
+            let config = ResolverConfig::from_parts(None, vec![], nameservers);
+            let mut options = ResolverOpts::default();
+            options.timeout = Duration::from_secs(2);
+            options.attempts = 1;
+            options.ip_strategy = LookupIpStrategy::Ipv4AndIpv6;
+            TokioAsyncResolver::tokio(config, options)
+        }).collect();
+        Self { servers }
+    }
+}
+
+impl Resolve for HomeDns {
+    fn resolve(&self, name: Name) -> Resolving {
+        let servers = self.servers.clone();
+        let name = name.as_str().to_owned();
+        Box::pin(async move {
+            let mut error: Box<dyn std::error::Error + Send + Sync> =
+                Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, "DNS returned no addresses"));
+            for server in servers {
+                match server.lookup_ip(name.as_str()).await {
+                    Ok(ips) => {
+                        let addresses: Vec<_> = ips.iter().map(|ip| SocketAddr::new(ip, 0)).collect();
+                        if !addresses.is_empty() {
+                            return Ok(Box::new(addresses.into_iter()) as Addrs);
+                        }
+                    }
+                    Err(err) => error = Box::new(err),
+                }
+            }
+            Err(error)
+        })
+    }
+}
+
 async fn navigate(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -598,16 +670,19 @@ async fn navigate(
         if !app.public && !allow_private {
             return StatusCode::NOT_FOUND.into_response();
         }
-        (app.url.clone(), app.address.clone())
+        (app.url.clone(), app.address.clone(), config.dns_primary, config.dns_fallback)
     };
-    let (url, address) = app;
+    let (url, address, dns_primary, dns_fallback) = app;
     let destination = if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(3))
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
             .user_agent(concat!("HomeHub/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()
-        {
+            .redirect(reqwest::redirect::Policy::limited(10));
+        if dns_primary.is_some() {
+            builder = builder.dns_resolver(Arc::new(HomeDns::new(dns_primary.into_iter().chain(dns_fallback))));
+        }
+        let client = match builder.build() {
             Ok(client) => client,
             Err(_) => return Redirect::temporary(&address).into_response(),
         };
