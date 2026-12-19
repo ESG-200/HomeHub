@@ -21,18 +21,16 @@
 
   <div id="overlay" class="overlay hidden">
     <section class="dialog login-dialog">
-      <button class="close" id="close-login" aria-label="Schließen"><img class="utility-symbol" src="/icons/close.svg" alt="" aria-hidden="true"></button>
-      <p class="eyebrow" id="login-eyebrow">ADMIN-ZUGANG</p>
-      <h2 id="login-title">Willkommen zurück</h2>
-      <p class="dialog-copy" id="login-copy">Melde dich an, um HomeHub zu verwalten.</p>
+      <button class="back-button" id="close-login" aria-label="Zurück"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
+      <h2 id="login-title">Homehub verwalten</h2>
+      <p class="dialog-copy" id="login-copy">Passworteingabe erforderlich</p>
       <form id="login-form">
         <div id="setup-title-row" hidden>
           <label for="setup-title">Überschrift des Dashboards</label>
           <input class="field" id="setup-title" maxlength="80" placeholder="HomeHub">
           <label class="check"><input type="checkbox" id="skip-title"> Überspringen (HomeHub verwenden)</label>
         </div>
-        <label for="password">Admin-Passwort · mindestens 10 Zeichen</label>
-        <input id="password" type="password" autocomplete="current-password" required minlength="10" placeholder="Admin-Passwort">
+        <input id="password" aria-label="Admin-Passwort" type="password" autocomplete="current-password" required minlength="10" placeholder="Admin-Passwort">
         <label class="check"><input type="checkbox" id="remember"> Angemeldet bleiben</label>
         <button class="primary" type="submit" id="login-submit">Anmelden</button>
         <p class="error" id="login-error"></p>

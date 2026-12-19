@@ -5,7 +5,6 @@ use argon2::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use image::ImageEncoder;
 use hickory_resolver::{config::{LookupIpStrategy, NameServerConfigGroup, ResolverConfig, ResolverOpts}, TokioAsyncResolver};
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -25,6 +24,8 @@ use std::{
     time::Duration,
 };
 use tokio::sync::RwLock;
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
 use tower_http::{services::ServeDir, trace::TraceLayer};
 use uuid::Uuid;
 
@@ -141,6 +142,12 @@ struct SettingsInput {
     title: Option<String>,
     dns_primary: Option<String>,
     dns_fallback: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BackgroundChunk {
+    id: Option<String>,
+    data: String,
 }
 
 #[derive(Deserialize)]
@@ -274,11 +281,62 @@ async fn app_icon(
     response
 }
 
+fn background_path(file: &std::path::Path, id: Uuid) -> PathBuf {
+    file.with_file_name(format!("homehub-background-{id}.bin"))
+}
+
+async fn background_chunk(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BackgroundChunk>,
+) -> Response {
+    if !is_admin(&headers, &s).await {
+        return denied();
+    }
+    let bytes = match STANDARD.decode(body.data) {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let (id, first) = match body.id {
+        Some(id) => match Uuid::parse_str(&id) {
+            Ok(id) => (id, false),
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        },
+        None => (Uuid::new_v4(), true),
+    };
+    let path = background_path(&s.file, id);
+    let mut options = tokio::fs::OpenOptions::new();
+    if first {
+        options.write(true).create_new(true);
+    } else {
+        options.append(true);
+    }
+    let mut file = match options.open(path).await {
+        Ok(file) => file,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if file.write_all(&bytes).await.is_err() || file.flush().await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    Json(serde_json::json!({ "id": id.to_string() })).into_response()
+}
+
 async fn background_image(State(s): State<AppState>) -> Response {
-    let config = s.config.read().await;
-    let Some(background) = config.background.as_deref() else {
+    let background = s.config.read().await.background.clone();
+    let Some(background) = background.as_deref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some((id, content_type)) = background.strip_prefix("file:").and_then(|v| v.split_once(':')) {
+        let Ok(id) = Uuid::parse_str(id) else { return StatusCode::NOT_FOUND.into_response() };
+        let Ok(content_type) = HeaderValue::from_str(content_type) else { return StatusCode::NOT_FOUND.into_response() };
+        let Ok(file) = tokio::fs::File::open(background_path(&s.file, id)).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let mut response = Response::new(Body::from_stream(ReaderStream::new(file)));
+        response.headers_mut().insert(header::CONTENT_TYPE, content_type);
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     let Some((metadata, encoded)) = background.split_once(',') else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -555,9 +613,6 @@ async fn settings(
         }
     }
     if let Some(background) = body.background {
-        if background.len() > (MAX_ICON * 4 / 3 + 1024) {
-            return (StatusCode::PAYLOAD_TOO_LARGE, "Bild zu groß.").into_response();
-        }
         c.background = if background.is_empty() {
             None
         } else {
@@ -632,26 +687,16 @@ impl HomeDns {
     }
 }
 
-impl Resolve for HomeDns {
-    fn resolve(&self, name: Name) -> Resolving {
-        let servers = self.servers.clone();
-        let name = name.as_str().to_owned();
-        Box::pin(async move {
-            let mut error: Box<dyn std::error::Error + Send + Sync> =
-                Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, "DNS returned no addresses"));
-            for server in servers {
-                match server.lookup_ip(name.as_str()).await {
-                    Ok(ips) => {
-                        let addresses: Vec<_> = ips.iter().map(|ip| SocketAddr::new(ip, 0)).collect();
-                        if !addresses.is_empty() {
-                            return Ok(Box::new(addresses.into_iter()) as Addrs);
-                        }
-                    }
-                    Err(err) => error = Box::new(err),
+impl HomeDns {
+    async fn resolves(&self, name: &str) -> bool {
+        for server in &self.servers {
+            if let Ok(ips) = server.lookup_ip(name).await {
+                if ips.iter().next().is_some() {
+                    return true;
                 }
             }
-            Err(error)
-        })
+        }
+        false
     }
 }
 
@@ -673,28 +718,20 @@ async fn navigate(
         (app.url.clone(), app.address.clone(), config.dns_primary, config.dns_fallback)
     };
     let (url, address, dns_primary, dns_fallback) = app;
-    let destination = if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(10))
-            .user_agent(concat!("HomeHub/", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::limited(10));
-        if dns_primary.is_some() {
-            builder = builder.dns_resolver(Arc::new(HomeDns::new(dns_primary.into_iter().chain(dns_fallback))));
+    // Keep existing proxy URLs working until their links are edited.
+    let destination = url.filter(|url| !url.trim().is_empty()).unwrap_or(address);
+    if let Some(primary) = dns_primary {
+        if let Ok(parsed) = reqwest::Url::parse(&destination) {
+            if let Some(host) = parsed.host_str() {
+                if host.parse::<IpAddr>().is_err() {
+                    let dns = HomeDns::new(std::iter::once(primary).chain(dns_fallback));
+                    if !dns.resolves(host).await {
+                        return (StatusCode::BAD_GATEWAY, "Der Name dieser Adresse konnte über die eingestellten DNS-Server nicht aufgelöst werden.").into_response();
+                    }
+                }
+            }
         }
-        let client = match builder.build() {
-            Ok(client) => client,
-            Err(_) => return Redirect::temporary(&address).into_response(),
-        };
-        // The proxy URL is preferred only when it answers without a server-side error.
-        // A timeout, DNS/TLS/connect error, or 5xx means the required LAN address is the fallback.
-        match client.get(&url).send().await {
-            Ok(response) if !response.status().is_server_error() => url,
-            _ => address,
-        }
-    } else {
-        address
-    };
+    }
     Redirect::temporary(&destination).into_response()
 }
 
@@ -747,6 +784,7 @@ async fn main() {
         .route("/admin/", get(index))
         .route("/api/state", get(public_config))
         .route("/api/background", get(background_image))
+        .route("/api/background/chunks", post(background_chunk))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/apps", post(add_app))

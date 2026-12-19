@@ -75,7 +75,7 @@ function render() {
 
   const add = document.createElement('button');
   add.className = 'app-card utility-card add-card';
-  add.innerHTML = '<span class="icon-box"><img class="utility-symbol" src="/icons/plus.svg" alt="" aria-hidden="true"></span><span class="app-name">Web-App hinzufügen</span>';
+  add.innerHTML = '<span class="icon-box"><img class="utility-symbol" src="/icons/plus.svg" alt="" aria-hidden="true"></span><span class="app-name">Link hinzufügen</span>';
   add.onclick = () => openApp();
   grid.append(add);
 
@@ -97,11 +97,10 @@ async function load() {
 }
 
 function openLogin(setup) {
-  $('#login-eyebrow').textContent = setup ? 'ERSTEINRICHTUNG' : 'ADMIN-ZUGANG';
-  $('#login-title').textContent = setup ? 'HomeHub einrichten' : 'Willkommen zurück';
+  $('#login-title').textContent = setup ? 'HomeHub einrichten' : 'Homehub verwalten';
   $('#login-copy').textContent = setup
     ? 'Lege ein Admin-Passwort fest und gib deinem Dashboard einen Titel.'
-    : 'Melde dich an, um HomeHub zu verwalten.';
+    : 'Passworteingabe erforderlich';
   $('#setup-title-row').hidden = !setup;
   $('#login-submit').textContent = setup ? 'Einrichtung abschließen' : 'Anmelden';
   $('#password').autocomplete = setup ? 'new-password' : 'current-password';
@@ -202,7 +201,16 @@ function appDialog(app) {
   const dialog = document.createElement('div');
   dialog.className = 'overlay';
   dialog.id = 'modal';
-  dialog.innerHTML = `<section class="dialog modal-wide"><button class="close" data-close aria-label="Schließen"><img class="utility-symbol" src="/icons/close.svg" alt="" aria-hidden="true"></button><h2>${app ? 'App bearbeiten' : 'Web-App hinzufügen'}</h2><form id="app-form"><div class="form-grid"><div class="full"><span class="field-label">App-Icon · max. 5 MB</span><input type="file" id="icon-file" accept="image/*" hidden><div id="icon-picker"></div></div><div class="full"><label class="field-label" for="app-name">Anzeigename</label><input class="field" id="app-name" required maxlength="60" value="${esc(app?.name || '')}" placeholder="z. B. Plex"></div><div><label class="field-label" for="app-address">IP-Adresse / lokale URL (Fallback)</label><input class="field" id="app-address" required value="${esc(app?.address || '')}" placeholder="http://192.168.1.20:32400"></div><div><label class="field-label" for="app-url">Reverse-Proxy-URL · optional</label><input class="field" id="app-url" value="${esc(app?.url || '')}" placeholder="https://plex.mein-netz.de"></div><div class="full toggle-row"><span class="toggle-copy"><strong>Für alle sichtbar</strong><small>Ausgeschaltet: nur im Adminpanel</small></span><input class="switch" id="app-public" type="checkbox" ${app?.public !== false ? 'checked' : ''}></div></div><p class="error" id="app-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form></section>`;
+  dialog.innerHTML = `<section class="dialog modal-wide">
+    <button class="close" data-close aria-label="Schließen"><img class="utility-symbol" src="/icons/close.svg" alt="" aria-hidden="true"></button>
+    <h2>${app ? 'App bearbeiten' : 'Link hinzufügen'}</h2>
+    <form id="app-form"><div class="form-grid">
+      <div class="full"><label class="field-label" for="app-name">Name</label><input class="field" id="app-name" required maxlength="60" value="${esc(app?.name || '')}"></div>
+      <div class="full"><span class="field-label">App-Icon · max. 5 MB</span><input type="file" id="icon-file" accept="image/*" hidden><div id="icon-picker"></div></div>
+      <div class="full"><label class="field-label" for="app-address">IP-Adresse / URL</label><input class="field" id="app-address" required value="${esc(app?.url || app?.address || '')}"></div>
+      <div class="full toggle-row"><span class="toggle-copy"><strong>Im Dashboard sichtbar</strong></span><input class="switch" id="app-public" type="checkbox" ${app?.public !== false ? 'checked' : ''}></div>
+    </div><p class="error" id="app-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form>
+  </section>`;
   document.body.append(dialog);
   dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = () => dialog.remove());
   dialog.addEventListener('click', event => { if (event.target === dialog) dialog.remove(); });
@@ -262,7 +270,7 @@ function appDialog(app) {
       const payload = {
         name: read('#app-name'),
         address: normalizeUrl(read('#app-address')),
-        url: read('#app-url') ? normalizeUrl(read('#app-url')) : null,
+        url: null,
         icon: iconData,
         remove_icon: removeIcon,
         public: dialog.querySelector('#app-public').checked,
@@ -297,33 +305,64 @@ function fileData(file) {
   });
 }
 
+async function uploadBackground(file) {
+  const chunkSize = 512 * 1024;
+  let id = null;
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const data = (await fileData(file.slice(offset, offset + chunkSize))).split(',')[1];
+    const result = await api('background/chunks', {
+      method: 'POST',
+      body: JSON.stringify({ id, data }),
+    });
+    id = result.id;
+  }
+  if (!id) throw Error('Das Hintergrundbild ist leer.');
+  return `file:${id}:${file.type || 'image/png'}`;
+}
+
 function openSettings() {
   const dialog = document.createElement('div');
   dialog.className = 'overlay';
   dialog.id = 'modal';
-  dialog.innerHTML = `<section class="dialog modal-wide settings-dialog"><button class="close" data-close aria-label="Schließen"><img class="utility-symbol" src="/icons/close.svg" alt="" aria-hidden="true"></button><h2>HomeHub anpassen</h2><p class="dialog-copy">Version ${state.version}</p><form id="settings-form"><div class="form-grid"><div class="full"><label class="field-label" for="dashboard-title">Überschrift</label><input class="field" id="dashboard-title" required maxlength="80" value="${esc(state.title || 'HomeHub')}"></div><div class="full"><span class="field-label">Dashboard-Hintergrundbild · max. 5 MB</span><div class="wallpaper-editor"><div class="wallpaper-preview" id="wallpaper-preview">${state.background ? `<img id="bg-preview" src="${state.background}" alt="Dashboard-Hintergrund Vorschau">` : '<span id="wallpaper-empty">Kein Hintergrundbild ausgewählt</span>'}</div><div class="image-actions wallpaper-actions"><input type="file" id="bg-file" accept="image/*" hidden><button type="button" class="glass-button" id="change-bg">Bild ändern</button><button type="button" class="glass-button danger-button" id="clear-bg" ${state.background ? '' : 'disabled'}>Bild entfernen</button></div></div></div><div class="full section-divider"><span class="field-label">DNS für Reverse-Proxy-Adressen</span><p class="dialog-copy">Optional: Ohne Eintrag verwendet HomeHub die DNS-Auflösung des Containers. Der zweite Server wird bei einem Fehler des ersten versucht.</p></div><div><label class="field-label" for="dns-primary">Primärer DNS-Server</label><input class="field" id="dns-primary" value="${esc(state.dns_primary || '')}" placeholder="z. B. 192.168.1.2" autocomplete="off"></div><div><label class="field-label" for="dns-fallback">DNS-Fallback · optional</label><input class="field" id="dns-fallback" value="${esc(state.dns_fallback || '')}" placeholder="z. B. 192.168.1.3" autocomplete="off"></div><div class="full section-divider"><span class="field-label">Admin-Passwort ändern</span></div><div class="full"><label class="field-label" for="current-password">Aktuelles Passwort</label><input class="field" id="current-password" type="password" autocomplete="current-password"></div><div class="full"><label class="field-label" for="new-password">Neues Passwort · mindestens 10 Zeichen</label><input class="field" id="new-password" type="password" autocomplete="new-password"></div></div><p class="error" id="settings-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form></section>`;
+  dialog.innerHTML = `<section class="dialog modal-wide settings-dialog">
+    <button class="close" data-close aria-label="Schließen"><img class="utility-symbol" src="/icons/close.svg" alt="" aria-hidden="true"></button>
+    <h2>Einstellungen</h2><p class="dialog-copy">Version ${state.version}</p>
+    <form id="settings-form"><div class="form-grid">
+      <div class="full"><label class="field-label" for="dashboard-title">Dashboard Name</label><input class="field" id="dashboard-title" required maxlength="80" value="${esc(state.title || 'HomeHub')}"></div>
+      <div class="full"><span class="field-label">Hintergrundbild</span><div class="wallpaper-editor"><div class="wallpaper-preview" id="wallpaper-preview">${state.background ? `<img id="bg-preview" src="${state.background}" alt="Dashboard-Hintergrund Vorschau">` : '<span id="wallpaper-empty">Kein Hintergrundbild ausgewählt</span>'}</div><div class="image-actions wallpaper-actions"><input type="file" id="bg-file" accept="image/*" hidden><button type="button" class="glass-button" id="change-bg">Bild ändern</button><button type="button" class="glass-button danger-button" id="clear-bg" ${state.background ? '' : 'disabled'}>Bild entfernen</button></div></div></div>
+      <div class="full section-divider"><span class="field-label">eigener DNS-Server</span></div>
+      <div><label class="field-label" for="dns-primary">Primär</label><input class="field" id="dns-primary" value="${esc(state.dns_primary || '')}" placeholder="z. B. 192.168.1.2" autocomplete="off"></div>
+      <div><label class="field-label" for="dns-fallback">Sekundär (Fallback)</label><input class="field" id="dns-fallback" value="${esc(state.dns_fallback || '')}" placeholder="z. B. 192.168.1.3" autocomplete="off"></div>
+      <div class="full section-divider"><span class="field-label">Admin-Passwort ändern</span></div>
+      <div class="full"><label class="field-label" for="current-password">Aktuelles Passwort</label><input class="field" id="current-password" type="password" autocomplete="current-password"></div>
+      <div class="full"><label class="field-label" for="new-password">Neues Passwort · mindestens 10 Zeichen</label><input class="field" id="new-password" type="password" autocomplete="new-password"></div>
+    </div><p class="error" id="settings-error"></p><div class="modal-actions"><button type="button" class="secondary" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div></form>
+  </section>`;
   document.body.append(dialog);
   let background = null;
+  let previewUrl = null;
   const fileInput = dialog.querySelector('#bg-file');
   const preview = dialog.querySelector('#wallpaper-preview');
-  dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = () => dialog.remove());
-  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.remove(); });
+  const releasePreview = () => { if (previewUrl) URL.revokeObjectURL(previewUrl); };
+  const closeDialog = () => { releasePreview(); dialog.remove(); };
+  dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = closeDialog);
+  dialog.addEventListener('click', event => { if (event.target === dialog) closeDialog(); });
   dialog.querySelector('#change-bg').onclick = () => {
     fileInput.value = '';
     fileInput.click();
   };
-  fileInput.onchange = async event => {
+  fileInput.onchange = event => {
     const file = event.target.files[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      dialog.querySelector('#settings-error').textContent = 'Das Bild darf maximal 5 MB groß sein.';
-      return;
-    }
-    background = await fileData(file);
-    preview.innerHTML = `<img id="bg-preview" src="${background}" alt="Dashboard-Hintergrund Vorschau">`;
+    releasePreview();
+    background = file;
+    previewUrl = URL.createObjectURL(file);
+    preview.innerHTML = `<img id="bg-preview" src="${previewUrl}" alt="Dashboard-Hintergrund Vorschau">`;
     dialog.querySelector('#clear-bg').disabled = false;
   };
   dialog.querySelector('#clear-bg').onclick = () => {
+    releasePreview();
+    previewUrl = null;
     background = '';
     preview.innerHTML = '<span id="wallpaper-empty">Kein Hintergrundbild ausgewählt</span>';
     dialog.querySelector('#clear-bg').disabled = true;
@@ -335,14 +374,14 @@ function openSettings() {
         method: 'PUT',
         body: JSON.stringify({
           title: dialog.querySelector('#dashboard-title').value.trim(),
-          background,
+          background: background instanceof File ? await uploadBackground(background) : background,
           dns_primary: dialog.querySelector('#dns-primary').value.trim(),
           dns_fallback: dialog.querySelector('#dns-fallback').value.trim(),
           current_password: dialog.querySelector('#current-password').value || null,
           new_password: dialog.querySelector('#new-password').value || null,
         }),
       });
-      dialog.remove();
+      closeDialog();
       await load();
     } catch (error) {
       dialog.querySelector('#settings-error').textContent = error.message;
