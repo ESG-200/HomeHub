@@ -1,6 +1,6 @@
 [package]
 name = "homehub"
-version = "0.7.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 description = "A lightweight self-hosted dashboard for your home lab"

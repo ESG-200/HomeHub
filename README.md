@@ -2,7 +2,7 @@
 
 A small, self-hosted dashboard for the services on your home network. HomeHub is written in Rust and ships as a Docker container.
 
-## Features in 0.7
+## Features in 1.0
 
 - Public dashboard with no HomeHub account required
 - First-run setup for an admin password, stored as an Argon2 hash
@@ -33,18 +33,18 @@ For reverse-proxy access to HomeHub, route the proxy to port 8080 and configure 
 
 ## Publish an image to GitHub Container Registry
 
-The workflow at `.github/workflows/publish-image.yml` builds Linux `amd64` and `arm64` images and publishes them to `ghcr.io/esg-200/homehub` whenever a version tag such as `v0.7.0` is pushed. It uses GitHub Actions' automatically provided token; no registry password needs to be added as a secret.
+The workflow at `.github/workflows/publish-image.yml` builds Linux `amd64` and `arm64` images and publishes them to `ghcr.io/esg-200/homehub` whenever a version tag such as `v1.0.0` is pushed. It uses GitHub Actions' automatically provided token; no registry password needs to be added as a secret.
 
 To publish a release:
 
 1. Push the workflow and source to GitHub.
-2. Create and push a version tag such as `v0.7.0` (or publish a GitHub Release using that tag).
+2. Create and push a version tag such as `v1.0.0` (or publish a GitHub Release using that tag).
 3. Wait for the **Publish container image** workflow to finish in the repository's Actions tab.
 4. If the package should be installable without a GitHub login, open **Packages → homehub → Package settings** and change the container package visibility to **Public**. A public GHCR container image can be pulled anonymously. Package visibility is a separate setting from repository visibility, and GitHub does not let a public package be changed back to private.
 
 While the package is private, NAS users need to authenticate to `ghcr.io` with permission to read it before starting Compose. Keep both the repository and package private until you are ready to grant public access.
 
-The Compose file points to `0.7.0`. This is a prerelease; publish the matching GitHub Release as a prerelease before sharing it. The workflow publishes versioned tags, plus `latest`.
+The Compose file points to `1.0.0`. Publish the matching GitHub Release when ready. The workflow publishes versioned tags, plus `latest`.
 
 ## App addresses
 
