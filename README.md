@@ -1,7 +1,7 @@
 # HomeHub
 
 A small, self-hosted dashboard for the services on your home network. HomeHub is written in Rust and ships as a Docker container.
-
+** Disclaimer: YES, this is a project written by AI, but it closely follows my (a real person's) exact wishes and specifications. **
 ## Features in 1.0
 
 - Public dashboard with no HomeHub account required
